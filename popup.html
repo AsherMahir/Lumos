@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Lumos</title>
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <img src="icons/icon32.png" alt="" width="22" height="22">
+      <span>Lumos</span>
+    </div>
+    <label class="switch" title="Turn everything on or off">
+      <input type="checkbox" id="enabled">
+      <span class="track"></span>
+    </label>
+  </header>
+
+  <main id="controls">
+    <section>
+      <div class="row">
+        <h2>Brightness</h2>
+        <output id="brightnessOut">100%</output>
+      </div>
+      <input type="range" id="brightness" min="3" max="100" step="1">
+      <div class="chips" id="presets">
+        <button data-v="100">100</button>
+        <button data-v="60">60</button>
+        <button data-v="30">30</button>
+        <button data-v="12">12</button>
+        <button data-v="5">5</button>
+      </div>
+      <p class="hint">Goes far below your monitor's minimum. Works on fullscreen video too.</p>
+    </section>
+
+    <section>
+      <div class="row">
+        <h2>Night light</h2>
+        <label class="switch small">
+          <input type="checkbox" id="warmOn">
+          <span class="track"></span>
+        </label>
+      </div>
+      <div class="row sub">
+        <span>Strength</span>
+        <output id="warmthOut">40%</output>
+      </div>
+      <input type="range" id="warmth" min="5" max="100" step="1" class="warm">
+      <p class="hint">Cuts blue light with a warm tint, like Windows Night light.</p>
+    </section>
+
+    <section>
+      <div class="row">
+        <h2>Smart dark mode</h2>
+        <label class="switch small">
+          <input type="checkbox" id="dark">
+          <span class="track"></span>
+        </label>
+      </div>
+      <label class="check" id="siteRow">
+        <input type="checkbox" id="siteDark">
+        <span>Use on <b id="host">this site</b></span>
+      </label>
+      <p class="hint">Only light backgrounds turn dark and dark text turns light. Photos, video and already-dark parts stay as they are.</p>
+    </section>
+
+    <p class="warn" id="restricted" hidden>Browsers block extensions on this page (settings, new tab, web store). Lumos works on normal websites.</p>
+  </main>
+
+  <footer>
+    <span>Alt+Shift+↑/↓ brightness · D dark · N night</span>
+  </footer>
+  <script src="popup.js"></script>
+</body>
+</html>

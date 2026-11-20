@@ -1,0 +1,466 @@
+/*
+ * Lumos content script.
+ *  1. Brightness  – a black overlay in the browser's top layer, so it can go
+ *                   far darker than the OS/monitor minimum (down to 3%).
+ *  2. Night light – a warm overlay blended with "multiply", which removes blue
+ *                   light the same way Windows Night light does.
+ *  3. Smart dark  – reads every element's real colours and rewrites only the
+ *                   light backgrounds/borders to dark and dark text to light.
+ *                   Images, video, canvas and already-dark parts are untouched.
+ */
+(() => {
+  'use strict';
+  if (window.__lumosLoaded) return;
+  window.__lumosLoaded = true;
+
+  const DEFAULTS = { enabled: true, brightness: 100, warmOn: false, warmth: 40, dark: false, darkExcluded: [] };
+  const IS_TOP = window === window.top;
+  const TOP_HOST = (() => {
+    if (IS_TOP) return location.hostname;
+    try {
+      const a = location.ancestorOrigins;
+      if (a && a.length) return new URL(a[a.length - 1]).hostname;
+    } catch (e) { /* ignore */ }
+    return location.hostname;
+  })();
+  let S = { ...DEFAULTS };
+
+  /* ================================================================
+   * Overlays: brightness + night light (top frame only)
+   * ================================================================ */
+  const OVERLAY_TAG = 'lumos-overlay';
+  const OVERLAY_ORDER = ['warm', 'dim'];
+  const OVERLAY_BASE = [
+    'position:fixed', 'inset:0', 'width:100vw', 'height:100vh',
+    'max-width:none', 'max-height:none', 'margin:0', 'padding:0', 'border:0',
+    'outline:0', 'display:block', 'pointer-events:none', 'overflow:hidden',
+    'z-index:2147483647', 'transition:none', 'box-shadow:none', 'opacity:1'
+  ].map((d) => d + ' !important').join(';');
+  const overlays = { warm: null, dim: null };
+
+  function getOverlay(name) {
+    let el = overlays[name];
+    if (!el) {
+      el = document.createElement(OVERLAY_TAG);
+      el.setAttribute('popover', 'manual');
+      el.setAttribute('aria-hidden', 'true');
+      el.style.cssText = OVERLAY_BASE;
+      overlays[name] = el;
+    }
+    return el;
+  }
+
+  function removeOverlay(name) {
+    const el = overlays[name];
+    if (el) { el.remove(); overlays[name] = null; }
+  }
+
+  // Popovers live in the top layer, above every page element. Re-showing them
+  // puts them back on top of fullscreen video or a freshly opened dialog.
+  let raising = false;
+  function raise() {
+    raising = true;
+    for (const name of OVERLAY_ORDER) {
+      const el = overlays[name];
+      if (!el || !el.isConnected) continue;
+      try {
+        if (el.matches(':popover-open')) el.hidePopover();
+        el.showPopover();
+      } catch (e) { /* old browser: z-index fallback still works */ }
+    }
+    raising = false;
+  }
+
+  function mountOverlays() {
+    const root = document.documentElement;
+    if (!root) return;
+    let added = false;
+    for (const name of OVERLAY_ORDER) {
+      const el = overlays[name];
+      if (el && !el.isConnected) { root.appendChild(el); added = true; }
+    }
+    if (added) raise();
+  }
+
+  function applyOverlays() {
+    if (!IS_TOP) return;
+    const on = S.enabled;
+    const dimA = on ? Math.min(0.97, Math.max(0, (100 - S.brightness) / 100)) : 0;
+    const warmK = on && S.warmOn ? Math.min(1, Math.max(0, S.warmth / 100)) : 0;
+
+    if (warmK > 0) {
+      const el = getOverlay('warm');
+      const g = Math.round(255 - 100 * warmK);
+      const b = Math.round(255 - 215 * warmK);
+      el.style.setProperty('background', `rgb(255, ${g}, ${b})`, 'important');
+      el.style.setProperty('mix-blend-mode', 'multiply', 'important');
+    } else removeOverlay('warm');
+
+    if (dimA > 0) {
+      getOverlay('dim').style.setProperty('background', `rgba(0, 0, 0, ${dimA.toFixed(3)})`, 'important');
+    } else removeOverlay('dim');
+
+    mountOverlays();
+  }
+
+  if (IS_TOP) {
+    for (const ev of ['fullscreenchange', 'webkitfullscreenchange']) {
+      document.addEventListener(ev, () => setTimeout(raise, 0), true);
+    }
+    // A page dialog/popover just opened above us: climb back on top.
+    document.addEventListener('toggle', (e) => {
+      if (raising || !e.target || e.target.localName === OVERLAY_TAG) return;
+      if (e.newState === 'open') setTimeout(raise, 0);
+    }, true);
+    // Some sites rebuild <html>'s children; put the overlays back.
+    new MutationObserver(() => {
+      if ((overlays.dim && !overlays.dim.isConnected) || (overlays.warm && !overlays.warm.isConnected)) mountOverlays();
+    }).observe(document, { childList: true, subtree: false });
+    const rootWatch = () => document.documentElement &&
+      new MutationObserver(() => {
+        if ((overlays.dim && !overlays.dim.isConnected) || (overlays.warm && !overlays.warm.isConnected)) mountOverlays();
+      }).observe(document.documentElement, { childList: true });
+    rootWatch();
+  }
+
+  /* ================================================================
+   * Colour maths
+   * ================================================================ */
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+  function parseAlpha(s) {
+    if (s == null) return 1;
+    s = String(s).trim();
+    if (!s) return 1;
+    return s.endsWith('%') ? parseFloat(s) / 100 : parseFloat(s);
+  }
+
+  function oklabToRgb(L, A, B) {
+    const l_ = L + 0.3963377774 * A + 0.2158037573 * B;
+    const m_ = L - 0.1055613458 * A - 0.0638541728 * B;
+    const s_ = L - 0.0894841775 * A - 1.2914855480 * B;
+    const l = l_ ** 3, m = m_ ** 3, s = s_ ** 3;
+    const lin = [
+      4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+      -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s
+    ].map((x) => {
+      const v = x <= 0.0031308 ? 12.92 * x : 1.055 * Math.pow(Math.max(x, 0), 1 / 2.4) - 0.055;
+      return clamp(v * 255, 0, 255);
+    });
+    return { r: lin[0], g: lin[1], b: lin[2] };
+  }
+
+  function parseColor(str) {
+    if (!str) return null;
+    const s = str.trim();
+    let m = /^rgba?\(([^)]+)\)$/i.exec(s);
+    if (m) {
+      const p = m[1].split(/[\s,/]+/).filter(Boolean);
+      if (p.length < 3) return null;
+      const ch = (v) => (v.endsWith('%') ? parseFloat(v) * 2.55 : parseFloat(v));
+      return { r: ch(p[0]), g: ch(p[1]), b: ch(p[2]), a: parseAlpha(p[3]) };
+    }
+    m = /^(oklch|oklab)\(([^)]+)\)$/i.exec(s);
+    if (m) {
+      const [main, alpha] = m[2].split('/');
+      const p = main.trim().split(/\s+/).map((v) => (v === 'none' ? '0' : v));
+      const num = (v, pctScale) => (v.endsWith('%') ? (parseFloat(v) / 100) * pctScale : parseFloat(v));
+      const L = num(p[0], 1);
+      let A, B;
+      if (m[1].toLowerCase() === 'oklch') {
+        const C = num(p[1], 0.4);
+        const h = (parseFloat(p[2]) * Math.PI) / 180;
+        A = C * Math.cos(h); B = C * Math.sin(h);
+      } else {
+        A = num(p[1], 0.4); B = num(p[2], 0.4);
+      }
+      const c = oklabToRgb(L, A, B);
+      c.a = parseAlpha(alpha);
+      return c;
+    }
+    m = /^color\(srgb\s+([^)]+)\)$/i.exec(s);
+    if (m) {
+      const [main, alpha] = m[1].split('/');
+      const p = main.trim().split(/\s+/).map((v) => (v === 'none' ? 0 : parseFloat(v)));
+      return { r: p[0] * 255, g: p[1] * 255, b: p[2] * 255, a: parseAlpha(alpha) };
+    }
+    return null;
+  }
+
+  function luminance({ r, g, b }) {
+    const f = (v) => { v /= 255; return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); };
+    return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+  }
+
+  function rgbToHsl({ r, g, b }) {
+    r /= 255; g /= 255; b /= 255;
+    const max = Math.max(r, g, b), min = Math.min(r, g, b);
+    const l = (max + min) / 2;
+    let h = 0, s = 0;
+    if (max !== min) {
+      const d = max - min;
+      s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+      if (max === r) h = (g - b) / d + (g < b ? 6 : 0);
+      else if (max === g) h = (b - r) / d + 2;
+      else h = (r - g) / d + 4;
+      h /= 6;
+    }
+    return { h, s, l };
+  }
+
+  function hslToRgb(h, s, l) {
+    if (s === 0) return { r: l * 255, g: l * 255, b: l * 255 };
+    const hue = (p, q, t) => {
+      if (t < 0) t += 1; if (t > 1) t -= 1;
+      if (t < 1 / 6) return p + (q - p) * 6 * t;
+      if (t < 1 / 2) return q;
+      if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+      return p;
+    };
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    return { r: hue(p, q, h + 1 / 3) * 255, g: hue(p, q, h) * 255, b: hue(p, q, h - 1 / 3) * 255 };
+  }
+
+  const toCss = (c) => {
+    const r = Math.round(c.r), g = Math.round(c.g), b = Math.round(c.b);
+    return c.a >= 1 ? `rgb(${r}, ${g}, ${b})` : `rgba(${r}, ${g}, ${b}, ${+c.a.toFixed(3)})`;
+  };
+
+  // Thresholds are chosen so outputs never re-qualify: running the engine twice
+  // over the same element changes nothing (safe for re-added React nodes).
+  const BG_LIGHT = 0.42; // background luminance above this -> darken
+  const FG_DARK = 0.25;  // text luminance below this -> lighten
+
+  function darkBg(c) {
+    const { h, s, l } = rgbToHsl(c);
+    return { ...hslToRgb(h, s * 0.6, 0.075 + (1 - l) * 0.3), a: c.a };
+  }
+  function darkBorder(c) {
+    const { h, s, l } = rgbToHsl(c);
+    return { ...hslToRgb(h, s * 0.5, 0.2 + (1 - l) * 0.2), a: c.a };
+  }
+  function lightFg(c) {
+    const { h, s, l } = rgbToHsl(c);
+    const sat = s * 0.85;
+    let L = 0.86 - l * 0.25;
+    let out = hslToRgb(h, sat, L);
+    while (luminance(out) < 0.42 && L < 0.97) { L += 0.03; out = hslToRgb(h, sat, L); }
+    return { ...out, a: c.a };
+  }
+
+  /* ================================================================
+   * Smart dark engine
+   * ================================================================ */
+  const HTML_NS = 'http://www.w3.org/1999/xhtml';
+  const SKIP_TAGS = new Set([
+    'IMG', 'VIDEO', 'CANVAS', 'PICTURE', 'IFRAME', 'EMBED', 'OBJECT', 'AUDIO', 'SOURCE', 'TRACK',
+    'SCRIPT', 'STYLE', 'LINK', 'META', 'HEAD', 'TITLE', 'NOSCRIPT', 'BR', 'TEMPLATE', 'LUMOS-OVERLAY'
+  ]);
+  const COLOR_IN_TEXT = /(?:rgba?|oklch|oklab|color)\([^()]*\)/gi;
+  const SIDES = ['top', 'right', 'bottom', 'left'];
+  const FRAME_BUDGET = 2500;
+
+  let darkActive = false;
+  let observer = null;
+  let watchedRoots = new WeakSet();
+  const pending = new Set();
+  const dirty = new Set();
+  let records = new WeakMap(); // el -> Map(prop -> { orig, prio, mine })
+  const tracked = new Set();   // WeakRefs of every element we touched
+  const noStyleAttr = new WeakSet(); // elements that had no style="" before us
+  let scheduled = false;
+  let sweepTimer = null;
+
+  function setProp(el, prop, val) {
+    let rec = records.get(el);
+    if (!rec) {
+      rec = new Map();
+      records.set(el, rec);
+      tracked.add(new WeakRef(el));
+      if (!el.hasAttribute('style')) noStyleAttr.add(el);
+    }
+    const st = el.style;
+    if (!rec.has(prop)) rec.set(prop, { orig: st.getPropertyValue(prop), prio: st.getPropertyPriority(prop), mine: '' });
+    st.setProperty(prop, val, 'important');
+    rec.get(prop).mine = st.getPropertyValue(prop);
+  }
+
+  function restore(el) {
+    const rec = records.get(el);
+    if (!rec) return;
+    const st = el.style;
+    for (const [prop, r] of rec) {
+      // If the site has since written its own value, keep the site's.
+      if (st.getPropertyValue(prop) !== r.mine) continue;
+      if (r.orig) st.setProperty(prop, r.orig, r.prio);
+      else st.removeProperty(prop);
+    }
+    records.delete(el);
+    if (noStyleAttr.has(el) && el.getAttribute('style') === '') el.removeAttribute('style');
+    noStyleAttr.delete(el);
+  }
+
+  function plan(el) {
+    const out = [];
+    if (el.namespaceURI !== HTML_NS || SKIP_TAGS.has(el.tagName)) return out;
+    const cs = getComputedStyle(el);
+
+    const bg = parseColor(cs.backgroundColor);
+    if (bg && bg.a > 0.04 && luminance(bg) > BG_LIGHT) out.push(['background-color', toCss(darkBg(bg))]);
+
+    const bi = cs.backgroundImage;
+    if (bi && bi !== 'none' && bi.includes('gradient') && !bi.includes('url(')) {
+      const nb = bi.replace(COLOR_IN_TEXT, (m) => {
+        const c = parseColor(m);
+        return c && luminance(c) > BG_LIGHT ? toCss(darkBg(c)) : m;
+      });
+      if (nb !== bi) out.push(['background-image', nb]);
+    }
+
+    const fg = parseColor(cs.color);
+    if (fg && fg.a > 0 && luminance(fg) < FG_DARK) out.push(['color', toCss(lightFg(fg))]);
+
+    const tf = cs.getPropertyValue('-webkit-text-fill-color');
+    if (tf && tf !== cs.color) {
+      const t = parseColor(tf);
+      if (t && t.a > 0 && luminance(t) < FG_DARK) out.push(['-webkit-text-fill-color', toCss(lightFg(t))]);
+    }
+
+    for (const side of SIDES) {
+      if (parseFloat(cs.getPropertyValue(`border-${side}-width`)) <= 0) continue;
+      const bc = parseColor(cs.getPropertyValue(`border-${side}-color`));
+      if (bc && bc.a > 0.04 && luminance(bc) > BG_LIGHT) out.push([`border-${side}-color`, toCss(darkBorder(bc))]);
+    }
+    return out;
+  }
+
+  function schedule() {
+    if (scheduled || !darkActive) return;
+    scheduled = true;
+    requestAnimationFrame(flush);
+  }
+
+  function enqueueTree(node) {
+    if (!node) return;
+    if (node.nodeType === 1) pending.add(node);
+    if (node.querySelectorAll) for (const el of node.querySelectorAll('*')) pending.add(el);
+    schedule();
+  }
+
+  function watchRoot(root) {
+    if (watchedRoots.has(root)) return;
+    watchedRoots.add(root);
+    observer.observe(root, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'style'] });
+  }
+
+  function flush() {
+    scheduled = false;
+    if (!darkActive) { pending.clear(); dirty.clear(); return; }
+
+    // 1. undo our values on elements whose classes/styles changed (writes)
+    if (dirty.size) {
+      const undone = new Set(dirty);
+      for (const el of dirty) { restore(el); pending.add(el); }
+      dirty.clear();
+      passForeign(undone);
+    }
+
+    // 2. read phase – one style recalculation for the whole batch
+    const batch = [];
+    for (const el of pending) {
+      pending.delete(el);
+      if (el.isConnected) batch.push(el);
+      if (batch.length >= FRAME_BUDGET) break;
+    }
+    const plans = [];
+    const shadows = [];
+    for (const el of batch) {
+      const p = plan(el);
+      if (p.length) plans.push([el, p]);
+      if (el.shadowRoot && !watchedRoots.has(el.shadowRoot)) shadows.push(el.shadowRoot);
+    }
+
+    // 3. write phase
+    const written = new Set();
+    for (const [el, p] of plans) { written.add(el); for (const [prop, val] of p) setProp(el, prop, val); }
+    passForeign(written);
+
+    for (const sr of shadows) { watchRoot(sr); enqueueTree(sr); }
+    if (pending.size || dirty.size) schedule();
+  }
+
+  // Drain queued mutation records, ignoring the style changes we just made
+  // ourselves, and hand everything else (new nodes, site changes) on.
+  function passForeign(ownEls) {
+    const foreign = observer.takeRecords().filter(
+      (m) => !(m.type === 'attributes' && m.attributeName === 'style' && ownEls.has(m.target))
+    );
+    if (foreign.length) onMutations(foreign);
+  }
+
+  function onMutations(muts) {
+    for (const m of muts) {
+      if (m.type === 'childList') {
+        for (const n of m.addedNodes) if (n.nodeType === 1) enqueueTree(n);
+        continue;
+      }
+      const el = m.target;
+      if (!el || el.nodeType !== 1 || el.localName === OVERLAY_TAG) continue;
+      if (m.attributeName === 'class') {
+        dirty.add(el);
+        const kids = el.getElementsByTagName('*');
+        if (kids.length <= 400) for (const k of kids) if (records.has(k)) dirty.add(k); else pending.add(k);
+      } else { // style attribute
+        const rec = records.get(el);
+        if (!rec) pending.add(el);
+        else for (const [prop, r] of rec) if (el.style.getPropertyValue(prop) !== r.mine) { dirty.add(el); break; }
+      }
+    }
+    if (pending.size || dirty.size) schedule();
+  }
+
+  function startDark() {
+    if (darkActive || !document.documentElement) return;
+    darkActive = true;
+    observer = new MutationObserver(onMutations);
+    watchedRoots = new WeakSet();
+    watchRoot(document);
+    setProp(document.documentElement, 'color-scheme', 'dark'); // dark canvas, scrollbars, form controls
+    passForeign(new Set([document.documentElement]));
+    enqueueTree(document.documentElement);
+    sweepTimer = setInterval(() => { for (const r of tracked) if (!r.deref()) tracked.delete(r); }, 30000);
+  }
+
+  function stopDark() {
+    if (!darkActive) return;
+    darkActive = false;
+    observer.disconnect();
+    observer = null;
+    clearInterval(sweepTimer);
+    for (const ref of tracked) { const el = ref.deref(); if (el) restore(el); }
+    tracked.clear();
+    records = new WeakMap();
+    pending.clear();
+    dirty.clear();
+  }
+
+  /* ================================================================
+   * Settings
+   * ================================================================ */
+  function apply() {
+    applyOverlays();
+    const excluded = Array.isArray(S.darkExcluded) && S.darkExcluded.includes(TOP_HOST);
+    if (S.enabled && S.dark && !excluded) startDark(); else stopDark();
+  }
+
+  try {
+    chrome.storage.local.get(DEFAULTS, (items) => { S = { ...DEFAULTS, ...items }; apply(); });
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area !== 'local') return;
+      for (const k of Object.keys(changes)) S[k] = changes[k].newValue;
+      apply();
+    });
+  } catch (e) { /* extension was reloaded; this old copy goes quiet */ }
+})();
