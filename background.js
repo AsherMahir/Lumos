@@ -14,6 +14,16 @@ chrome.runtime.onInstalled.addListener(async () => {
   }
 });
 
+// Volume boost is per tab, kept in session storage (cleared when the browser closes).
+chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+  if (msg && msg.type === 'getVolume' && sender.tab) {
+    const key = 'vol_' + sender.tab.id;
+    chrome.storage.session.get(key).then((r) => sendResponse({ volume: r[key] ?? 100 }));
+    return true;
+  }
+});
+chrome.tabs.onRemoved.addListener((tabId) => chrome.storage.session.remove('vol_' + tabId));
+
 chrome.commands.onCommand.addListener(async (command) => {
   const s = await chrome.storage.local.get(DEFAULTS);
   const step = (v) => (v <= 20 ? 3 : 10);

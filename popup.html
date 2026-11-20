@@ -65,6 +65,22 @@
       <p class="hint">Only light backgrounds turn dark and dark text turns light. Photos, video and already-dark parts stay as they are.</p>
     </section>
 
+    <section id="volumeBox">
+      <div class="row">
+        <h2>Volume boost</h2>
+        <output id="volumeOut">100%</output>
+      </div>
+      <input type="range" id="volume" min="0" max="600" step="5" class="vol">
+      <div class="chips" id="volPresets">
+        <button data-v="100">100</button>
+        <button data-v="150">150</button>
+        <button data-v="200">200</button>
+        <button data-v="300">300</button>
+        <button data-v="600">600</button>
+      </div>
+      <p class="hint" id="volHint">For this tab only. Above 100% pushes sound past the normal maximum. A limiter keeps it from crackling.</p>
+    </section>
+
     <p class="warn" id="restricted" hidden>Browsers block extensions on this page (settings, new tab, web store). Lumos works on normal websites.</p>
   </main>
 

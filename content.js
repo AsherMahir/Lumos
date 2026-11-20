@@ -7,6 +7,7 @@
  *  3. Smart dark  – reads every element's real colours and rewrites only the
  *                   light backgrounds/borders to dark and dark text to light.
  *                   Images, video, canvas and already-dark parts are untouched.
+ *  4. Volume boost – per-tab gain up to 600% with a limiter against distortion.
  */
 (() => {
   'use strict';
@@ -447,15 +448,88 @@
   }
 
   /* ================================================================
+   * Volume boost (per tab, 0–600%)
+   * Routes <video>/<audio> through Web Audio: source -> gain -> limiter.
+   * The limiter keeps loud boosts from clipping into harsh distortion.
+   * ================================================================ */
+  let volume = 100;
+  let actx = null;
+  const hookedMedia = new WeakSet();
+  const gains = new Set();
+
+  function audioCtx() {
+    if (!actx) {
+      actx = new AudioContext();
+      // Browsers only let audio start after the user interacts with the page.
+      const resume = () => { if (actx.state === 'suspended') actx.resume().catch(() => {}); };
+      for (const ev of ['pointerdown', 'keydown', 'play']) document.addEventListener(ev, resume, true);
+      actx.addEventListener('statechange', () => { if (actx.state === 'running') applyVolume(); });
+      resume();
+    }
+    return actx;
+  }
+
+  // Web Audio outputs silence for cross-origin media loaded without CORS,
+  // so those players are left alone instead of being muted.
+  function canHook(el) {
+    if (el.srcObject || el.crossOrigin) return true;
+    const src = el.currentSrc || el.src;
+    if (!src) return false;
+    if (/^(blob|data):/i.test(src)) return true;
+    try { return new URL(src, location.href).origin === location.origin; } catch (e) { return false; }
+  }
+
+  function hookMedia(el) {
+    if (hookedMedia.has(el) || !canHook(el)) return;
+    const c = audioCtx();
+    if (c.state !== 'running') return; // hooking now would mute it; retry once audio is allowed
+    try {
+      const src = c.createMediaElementSource(el);
+      const gain = c.createGain();
+      const limiter = c.createDynamicsCompressor();
+      limiter.threshold.value = -1;
+      limiter.knee.value = 0;
+      limiter.ratio.value = 20;
+      limiter.attack.value = 0.003;
+      limiter.release.value = 0.25;
+      src.connect(gain).connect(limiter).connect(c.destination);
+      gain.gain.value = targetGain();
+      hookedMedia.add(el);
+      gains.add(gain);
+    } catch (e) { /* already hooked by the page itself, etc. */ }
+  }
+
+  const targetGain = () => (S.enabled ? volume / 100 : 1);
+
+  function applyVolume() {
+    const g = targetGain();
+    for (const gain of gains) gain.gain.setTargetAtTime(g, actx.currentTime, 0.03);
+    if (g !== 1) for (const el of document.querySelectorAll('video, audio')) hookMedia(el);
+  }
+
+  document.addEventListener('play', (e) => {
+    const el = e.target;
+    if (targetGain() !== 1 && (el instanceof HTMLMediaElement)) hookMedia(el);
+  }, true);
+
+  /* ================================================================
    * Settings
    * ================================================================ */
   function apply() {
     applyOverlays();
     const excluded = Array.isArray(S.darkExcluded) && S.darkExcluded.includes(TOP_HOST);
     if (S.enabled && S.dark && !excluded) startDark(); else stopDark();
+    if (gains.size || volume !== 100) applyVolume();
   }
 
   try {
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (msg && msg.type === 'setVolume') { volume = msg.value; applyVolume(); }
+    });
+    chrome.runtime.sendMessage({ type: 'getVolume' }, (res) => {
+      if (chrome.runtime.lastError) return;
+      if (res && typeof res.volume === 'number' && res.volume !== 100) { volume = res.volume; applyVolume(); }
+    });
     chrome.storage.local.get(DEFAULTS, (items) => { S = { ...DEFAULTS, ...items }; apply(); });
     chrome.storage.onChanged.addListener((changes, area) => {
       if (area !== 'local') return;

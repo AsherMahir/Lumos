@@ -6,6 +6,7 @@ A Manifest V3 extension for any Chromium browser (Chrome, Edge, Brave, Opera, Vi
 - **Brightness 3–100%**: a black overlay that goes far below your monitor's minimum. It also covers fullscreen video.
 - **Night light**: a warm tint you can adjust (5–100%) that cuts blue light, like Windows Night light.
 - **Smart dark mode**: reads each element's real colours and turns only light backgrounds and borders dark and dark text light. Images, video, canvas and parts that are already dark are left alone. You can turn it off for individual sites.
+- **Volume boost 0–600%**: raises a tab's sound past the normal maximum, with a limiter so it doesn't crackle. It's set separately for each tab. It can't boost players that stream audio from another website without permission (the browser would turn them silent, so Lumos leaves them alone).
 - **Shortcuts**: Alt+Shift+↑/↓ brightness, Alt+Shift+D dark mode, Alt+Shift+N night light.
 
 ## Install (unpacked)
