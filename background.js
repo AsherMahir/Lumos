@@ -1,7 +1,14 @@
-const DEFAULTS = { enabled: true, brightness: 100, warmOn: false, warmth: 40, dark: false, darkExcluded: [] };
+const DEFAULTS = { dimOn: false, brightness: 60, warmOn: false, warmth: 40, dark: false, darkExcluded: [] };
 
 chrome.runtime.onInstalled.addListener(async () => {
   const current = await chrome.storage.local.get(null);
+  // Older versions had a master "enabled" switch; it no longer exists.
+  if ('enabled' in current) {
+    if (current.enabled === false) Object.assign(current, { dark: false, warmOn: false });
+    delete current.enabled;
+    await chrome.storage.local.remove('enabled');
+  }
+  if (!('dimOn' in current) && typeof current.brightness === 'number') current.dimOn = current.brightness < 100;
   await chrome.storage.local.set({ ...DEFAULTS, ...current });
 
   // Tabs that were already open don't get the content script until reload,
@@ -29,16 +36,17 @@ chrome.commands.onCommand.addListener(async (command) => {
   const step = (v) => (v <= 20 ? 3 : 10);
   switch (command) {
     case 'brightness-down':
-      await chrome.storage.local.set({ enabled: true, brightness: Math.max(3, s.brightness - step(s.brightness)) });
+      await chrome.storage.local.set({ dimOn: true, brightness: Math.max(3, (s.dimOn ? s.brightness : 100) - step(s.dimOn ? s.brightness : 100)) });
       break;
     case 'brightness-up':
-      await chrome.storage.local.set({ enabled: true, brightness: Math.min(100, s.brightness + step(s.brightness - 1)) });
+      const up = Math.min(100, s.brightness + step(s.brightness - 1));
+      await chrome.storage.local.set({ brightness: up, dimOn: up < 100 });
       break;
     case 'toggle-dark':
-      await chrome.storage.local.set({ enabled: true, dark: !s.dark });
+      await chrome.storage.local.set({ dark: !s.dark });
       break;
     case 'toggle-night':
-      await chrome.storage.local.set({ enabled: true, warmOn: !s.warmOn });
+      await chrome.storage.local.set({ warmOn: !s.warmOn });
       break;
   }
 });

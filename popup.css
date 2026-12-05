@@ -30,7 +30,6 @@ header {
 .brand { display: flex; align-items: center; gap: 8px; font-weight: 600; font-size: 15px; }
 
 main { padding: 10px; display: grid; gap: 8px; }
-main.off section { opacity: .4; pointer-events: none; }
 
 section {
   background: var(--card);
@@ -44,6 +43,22 @@ section {
 .row.sub { margin-top: 6px; color: var(--muted); font-size: 12px; }
 
 h2 { margin: 0; font-size: 13px; font-weight: 600; }
+h2 output { margin-left: 6px; }
+
+/* a feature that is switched off: controls stay usable, just quieter */
+section.idle input[type=range], section.idle .chips, section.idle .row.sub, section.idle h2 output { opacity: .5; }
+
+.reset {
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.reset:hover { color: var(--text); border-color: var(--accent); }
 
 output { font-variant-numeric: tabular-nums; color: var(--accent); font-weight: 600; }
 

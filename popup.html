@@ -11,17 +11,17 @@
       <img src="icons/icon32.png" alt="" width="22" height="22">
       <span>Lumos</span>
     </div>
-    <label class="switch" title="Turn everything on or off">
-      <input type="checkbox" id="enabled">
-      <span class="track"></span>
-    </label>
+    <button id="reset" class="reset" title="Turn brightness, night light, dark mode and volume boost off">Reset all</button>
   </header>
 
   <main id="controls">
-    <section>
+    <section id="dimBox">
       <div class="row">
-        <h2>Brightness</h2>
-        <output id="brightnessOut">100%</output>
+        <h2>Brightness <output id="brightnessOut">100%</output></h2>
+        <label class="switch small" title="Dim this page">
+          <input type="checkbox" id="dimOn">
+          <span class="track"></span>
+        </label>
       </div>
       <input type="range" id="brightness" min="3" max="100" step="1">
       <div class="chips" id="presets">
@@ -34,7 +34,7 @@
       <p class="hint">Goes far below your monitor's minimum. Works on fullscreen video too.</p>
     </section>
 
-    <section>
+    <section id="warmBox">
       <div class="row">
         <h2>Night light</h2>
         <label class="switch small">

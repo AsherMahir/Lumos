@@ -1,4 +1,4 @@
-const DEFAULTS = { enabled: true, brightness: 100, warmOn: false, warmth: 40, dark: false, darkExcluded: [] };
+const DEFAULTS = { dimOn: false, brightness: 60, warmOn: false, warmth: 40, dark: false, darkExcluded: [] };
 const $ = (id) => document.getElementById(id);
 let S = { ...DEFAULTS };
 let host = '';
@@ -36,9 +36,9 @@ function save(patch) {
 }
 
 function render() {
-  $('enabled').checked = S.enabled;
-  $('controls').classList.toggle('off', !S.enabled);
-
+  $('dimOn').checked = S.dimOn;
+  $('dimBox').classList.toggle('idle', !S.dimOn);
+  $('warmBox').classList.toggle('idle', !S.warmOn);
   $('brightness').value = S.brightness;
   $('brightnessOut').textContent = S.brightness + '%';
   for (const b of document.querySelectorAll('#presets button')) {
@@ -55,8 +55,12 @@ function render() {
   $('siteRow').classList.toggle('disabled', !S.dark || !host);
 }
 
-$('enabled').addEventListener('change', (e) => save({ enabled: e.target.checked }));
-$('brightness').addEventListener('input', (e) => save({ brightness: +e.target.value }));
+$('dimOn').addEventListener('change', (e) => save({ dimOn: e.target.checked }));
+$('brightness').addEventListener('input', (e) => save({ brightness: +e.target.value, dimOn: true }));
+$('reset').addEventListener('click', () => {
+  save({ dimOn: false, warmOn: false, dark: false });
+  setVolume(100);
+});
 $('warmOn').addEventListener('change', (e) => save({ warmOn: e.target.checked }));
 $('warmth').addEventListener('input', (e) => save({ warmth: +e.target.value, warmOn: true }));
 $('dark').addEventListener('change', (e) => save({ dark: e.target.checked }));
@@ -67,7 +71,7 @@ $('siteDark').addEventListener('change', (e) => {
 });
 $('presets').addEventListener('click', (e) => {
   const v = e.target.dataset && e.target.dataset.v;
-  if (v) save({ brightness: +v });
+  if (v) save({ brightness: +v, dimOn: +v < 100 });
 });
 
 chrome.storage.local.get(DEFAULTS, (items) => {

@@ -14,7 +14,14 @@
   if (window.__lumosLoaded) return;
   window.__lumosLoaded = true;
 
-  const DEFAULTS = { enabled: true, brightness: 100, warmOn: false, warmth: 40, dark: false, darkExcluded: [] };
+  // When the extension is reloaded/updated, the old copy of this script keeps
+  // running in open tabs but loses contact with the extension. Tell any such
+  // old copy to undo everything before this new copy takes over.
+  const TAKEOVER_EVENT = 'lumos:takeover';
+  document.dispatchEvent(new Event(TAKEOVER_EVENT));
+
+  const DEFAULTS = { dimOn: false, brightness: 60, warmOn: false, warmth: 40, dark: false, darkExcluded: [] };
+  let dead = false;
   const IS_TOP = window === window.top;
   const TOP_HOST = (() => {
     if (IS_TOP) return location.hostname;
@@ -85,9 +92,8 @@
 
   function applyOverlays() {
     if (!IS_TOP) return;
-    const on = S.enabled;
-    const dimA = on ? Math.min(0.97, Math.max(0, (100 - S.brightness) / 100)) : 0;
-    const warmK = on && S.warmOn ? Math.min(1, Math.max(0, S.warmth / 100)) : 0;
+    const dimA = !dead && S.dimOn ? Math.min(0.97, Math.max(0, (100 - S.brightness) / 100)) : 0;
+    const warmK = !dead && S.warmOn ? Math.min(1, Math.max(0, S.warmth / 100)) : 0;
 
     if (warmK > 0) {
       const el = getOverlay('warm');
@@ -261,7 +267,8 @@
   ]);
   const COLOR_IN_TEXT = /(?:rgba?|oklch|oklab|color)\([^()]*\)/gi;
   const SIDES = ['top', 'right', 'bottom', 'left'];
-  const FRAME_BUDGET = 2500;
+  const CHURN_LIMIT = 40;
+  let churn = new WeakMap(); // el -> how often the page changed its class/style
 
   let darkActive = false;
   let observer = null;
@@ -368,19 +375,21 @@
       passForeign(undone);
     }
 
-    // 2. read phase – one style recalculation for the whole batch
-    const batch = [];
-    for (const el of pending) {
-      pending.delete(el);
-      if (el.isConnected) batch.push(el);
-      if (batch.length >= FRAME_BUDGET) break;
-    }
+    // 2. read phase – no writes in between, so the browser recalculates styles
+    //    once. Time-sliced so huge pages never freeze: ~8 ms per frame, a bit
+    //    more while the page is still loading (to avoid a white flash).
+    const budget = document.readyState === 'loading' ? 24 : 8;
+    const t0 = performance.now();
     const plans = [];
     const shadows = [];
-    for (const el of batch) {
+    let n = 0;
+    for (const el of pending) {
+      pending.delete(el);
+      if (!el.isConnected) continue;
       const p = plan(el);
       if (p.length) plans.push([el, p]);
       if (el.shadowRoot && !watchedRoots.has(el.shadowRoot)) shadows.push(el.shadowRoot);
+      if ((++n & 63) === 0 && performance.now() - t0 > budget) break;
     }
 
     // 3. write phase
@@ -409,10 +418,15 @@
       }
       const el = m.target;
       if (!el || el.nodeType !== 1 || el.localName === OVERLAY_TAG) continue;
+      // Elements the page changes constantly (animations, sliders, tickers)
+      // are re-checked a limited number of times, then left alone.
+      const hits = (churn.get(el) || 0) + 1;
+      churn.set(el, hits);
+      if (hits > CHURN_LIMIT) continue;
       if (m.attributeName === 'class') {
         dirty.add(el);
         const kids = el.getElementsByTagName('*');
-        if (kids.length <= 400) for (const k of kids) if (records.has(k)) dirty.add(k); else pending.add(k);
+        if (kids.length <= 150) for (const k of kids) if (records.has(k)) dirty.add(k); else pending.add(k);
       } else { // style attribute
         const rec = records.get(el);
         if (!rec) pending.add(el);
@@ -443,6 +457,7 @@
     for (const ref of tracked) { const el = ref.deref(); if (el) restore(el); }
     tracked.clear();
     records = new WeakMap();
+    churn = new WeakMap();
     pending.clear();
     dirty.clear();
   }
@@ -499,7 +514,7 @@
     } catch (e) { /* already hooked by the page itself, etc. */ }
   }
 
-  const targetGain = () => (S.enabled ? volume / 100 : 1);
+  const targetGain = () => (dead ? 1 : volume / 100);
 
   function applyVolume() {
     const g = targetGain();
@@ -516,11 +531,30 @@
    * Settings
    * ================================================================ */
   function apply() {
+    if (dead) return;
     applyOverlays();
     const excluded = Array.isArray(S.darkExcluded) && S.darkExcluded.includes(TOP_HOST);
-    if (S.enabled && S.dark && !excluded) startDark(); else stopDark();
+    if (S.dark && !excluded) startDark(); else stopDark();
     if (gains.size || volume !== 100) applyVolume();
   }
+
+  // Undo everything and go quiet for good: page back exactly as it was.
+  function shutdown() {
+    if (dead) return;
+    dead = true;
+    stopDark();
+    removeOverlay('warm');
+    removeOverlay('dim');
+    if (actx) for (const gain of gains) gain.gain.value = 1;
+    clearInterval(watchdog);
+    document.removeEventListener(TAKEOVER_EVENT, shutdown);
+  }
+  document.addEventListener(TAKEOVER_EVENT, shutdown);
+
+  // Extension turned off, removed or reloaded: this copy is cut off from it,
+  // so clean the page up instead of leaving dark colours stuck on it.
+  const isOrphaned = () => { try { return !chrome.runtime || !chrome.runtime.id; } catch (e) { return true; } };
+  const watchdog = setInterval(() => { if (isOrphaned()) shutdown(); }, 1500);
 
   try {
     chrome.runtime.onMessage.addListener((msg) => {
