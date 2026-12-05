@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Lumos – Dimmer, Night Light & Smart Dark",
   "short_name": "Lumos",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Dim any page far below your screen's minimum brightness, add a warm night light, and turn light pages dark without touching images or video.",
   "icons": {
     "16": "icons/icon16.png",

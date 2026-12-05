@@ -17,7 +17,8 @@
   // When the extension is reloaded/updated, the old copy of this script keeps
   // running in open tabs but loses contact with the extension. Tell any such
   // old copy to undo everything before this new copy takes over.
-  const TAKEOVER_EVENT = 'lumos:takeover';
+  // The event name carries this extension's id, so web pages can't fake it.
+  const TAKEOVER_EVENT = 'lumos:takeover:' + (() => { try { return chrome.runtime.id; } catch (e) { return ''; } })();
   document.dispatchEvent(new Event(TAKEOVER_EVENT));
 
   const DEFAULTS = { dimOn: false, brightness: 60, warmOn: false, warmth: 40, dark: false, darkExcluded: [] };
@@ -306,17 +307,127 @@
       else st.removeProperty(prop);
     }
     records.delete(el);
+    liftedText.delete(el);
     if (noStyleAttr.has(el) && el.getAttribute('style') === '') el.removeAttribute('style');
     noStyleAttr.delete(el);
+  }
+
+  /* ---------- what counts as a "surface" ----------
+   * Only real surfaces (page background, cards, panels, menus, inputs) are
+   * darkened. Video players and their controls, sliders/progress bars, and
+   * tiny accents (dots, knobs, icons) keep their colours. Thin light lines
+   * become subtle dark dividers instead of glowing white stripes. */
+  const PLAYER_SEL = [
+    '.html5-video-player', '.ytp-chrome-bottom', '.video-js', '.vjs-control-bar', '.jwplayer',
+    '.jw-wrapper', '.plyr', '.mejs__container', '.mejs-container', '.shaka-video-container',
+    '.fp-player', '.art-video-player', '.dplayer', '.vds-player', 'media-controller', 'mux-player'
+  ].join(',');
+  let flushPlayers = [];
+  const knownPlayers = new WeakSet();
+  let surfaceMemo = new Map();
+  const IMAGE = { img: true };
+  const CANVAS = { lum: 0.012 }; // page canvas is dark once color-scheme is dark
+
+  const parentOf = (n) => n.parentElement || (n.getRootNode && n.getRootNode().host) || null;
+
+  // A <video>'s player = the largest box around it that is about the video's size.
+  function findPlayers() {
+    const out = [];
+    for (const v of document.querySelectorAll('video')) {
+      const vr = v.getBoundingClientRect();
+      const va = vr.width * vr.height;
+      if (va < 120 * 68) continue;
+      let root = null;
+      for (let n = parentOf(v); n && n !== document.body && n !== document.documentElement; n = parentOf(n)) {
+        const r = n.getBoundingClientRect();
+        // Must hug the video: same width, at most a control bar taller.
+        if (r.width > vr.width + 8 || r.height > vr.height + 90 || r.width * r.height > va * 1.6) break;
+        root = n;
+      }
+      if (root) out.push(root);
+    }
+    return out;
+  }
+
+  function inPlayer(el) {
+    for (const p of flushPlayers) if (p === el || p.contains(el)) return true;
+    return !!el.closest(PLAYER_SEL);
+  }
+
+  function isSkipped(el) {
+    if (el.namespaceURI !== HTML_NS || SKIP_TAGS.has(el.tagName)) return true;
+    if (el.tagName === 'INPUT' && (el.type === 'range' || el.type === 'color')) return true;
+    return inPlayer(el);
+  }
+
+  // What we will paint as this element's background: a new colour, or null to keep it.
+  function bgDecision(el, bg) {
+    if (!bg || bg.a <= 0.04 || luminance(bg) <= BG_LIGHT || isSkipped(el)) return null;
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return darkBg(bg); // hidden right now (menu, dialog): treat as a surface
+    const small = Math.min(r.width, r.height);
+    const large = Math.max(r.width, r.height);
+    if (small < 6 && large >= 40) return darkBorder(bg); // divider line
+    if (small < 14) return null;                         // dot, knob, badge, icon
+    return darkBg(bg);
+  }
+
+  // The colour that will actually sit behind this element's text after Lumos runs.
+  function surfaceOf(node) {
+    if (!node || node.nodeType !== 1) return CANVAS;
+    let res = surfaceMemo.get(node);
+    if (res) return res;
+    const cs = getComputedStyle(node);
+    const bi = cs.backgroundImage;
+    const bg = parseColor(cs.backgroundColor);
+    if (bi && bi.includes('url(')) res = IMAGE;
+    else if (bi && bi.includes('gradient')) {
+      const stops = (bi.match(COLOR_IN_TEXT) || []).map(parseColor).filter(Boolean);
+      if (!stops.length) res = surfaceOf(parentOf(node));
+      else {
+        const dark = !isSkipped(node);
+        const lums = stops.map((c) => luminance(dark && luminance(c) > BG_LIGHT ? darkBg(c) : c));
+        res = { lum: lums.reduce((a, b) => a + b, 0) / lums.length };
+      }
+    } else if (bg && bg.a >= 0.5) {
+      res = { lum: luminance(bgDecision(node, bg) || bg) };
+    } else if (SKIP_TAGS.has(node.tagName) && node.tagName !== 'LUMOS-OVERLAY') {
+      res = IMAGE; // text drawn over a video/canvas/iframe
+    } else {
+      res = surfaceOf(parentOf(node));
+    }
+    surfaceMemo.set(node, res);
+    return res;
+  }
+
+  const onDarkSurface = (el) => { const s = surfaceOf(el); return !s.img && s.lum < 0.2; };
+
+  // Text colour is inherited. When we lighten a parent's text, children that
+  // sit on a surface that stays light (or inside a video player) would inherit
+  // light-on-light. Pin those children back to the original colour.
+  let textChange = new Map();      // this flush: el -> { from, to }
+  let liftedText = new WeakMap();  // earlier flushes: el -> { from, to }
+  function inheritedLift(el, color) {
+    for (let n = parentOf(el), d = 0; n && d < 40; n = parentOf(n), d++) {
+      const c = textChange.get(n) || liftedText.get(n);
+      if (c) return color === c.from || color === c.to ? c.from : null;
+    }
+    return null;
   }
 
   function plan(el) {
     const out = [];
     if (el.namespaceURI !== HTML_NS || SKIP_TAGS.has(el.tagName)) return out;
+    if (isSkipped(el)) {
+      const pin = inheritedLift(el, getComputedStyle(el).color);
+      if (pin) out.push(['color', pin]);
+      return out;
+    }
     const cs = getComputedStyle(el);
 
     const bg = parseColor(cs.backgroundColor);
-    if (bg && bg.a > 0.04 && luminance(bg) > BG_LIGHT) out.push(['background-color', toCss(darkBg(bg))]);
+    const nbg = bgDecision(el, bg);
+    if (nbg) out.push(['background-color', toCss(nbg)]);
 
     const bi = cs.backgroundImage;
     if (bi && bi !== 'none' && bi.includes('gradient') && !bi.includes('url(')) {
@@ -327,13 +438,23 @@
       if (nb !== bi) out.push(['background-image', nb]);
     }
 
+    // Text is only lightened when what's behind it really ends up dark.
     const fg = parseColor(cs.color);
-    if (fg && fg.a > 0 && luminance(fg) < FG_DARK) out.push(['color', toCss(lightFg(fg))]);
-
+    const needText = fg && fg.a > 0 && luminance(fg) < FG_DARK;
     const tf = cs.getPropertyValue('-webkit-text-fill-color');
-    if (tf && tf !== cs.color) {
-      const t = parseColor(tf);
-      if (t && t.a > 0 && luminance(t) < FG_DARK) out.push(['-webkit-text-fill-color', toCss(lightFg(t))]);
+    const t = tf && tf !== cs.color ? parseColor(tf) : null;
+    const needFill = t && t.a > 0 && luminance(t) < FG_DARK;
+    const dark = onDarkSurface(el);
+    if ((needText || needFill) && dark) {
+      if (needText) {
+        const to = toCss(lightFg(fg));
+        textChange.set(el, { from: cs.color, to });
+        out.push(['color', to]);
+      }
+      if (needFill) out.push(['-webkit-text-fill-color', toCss(lightFg(t))]);
+    } else if (!dark && fg && luminance(fg) >= FG_DARK) {
+      const pin = inheritedLift(el, cs.color);
+      if (pin) out.push(['color', pin]);
     }
 
     for (const side of SIDES) {
@@ -367,12 +488,24 @@
     scheduled = false;
     if (!darkActive) { pending.clear(); dirty.clear(); return; }
 
+    // 0. find video players; if one appeared since last time, undo anything we
+    //    already changed inside it so its controls look as designed.
+    surfaceMemo = new Map();
+    flushPlayers = findPlayers();
+    for (const p of [...flushPlayers, ...document.querySelectorAll(PLAYER_SEL)]) {
+      if (knownPlayers.has(p)) continue;
+      knownPlayers.add(p);
+      if (records.has(p)) dirty.add(p);
+      for (const k of p.getElementsByTagName('*')) if (records.has(k)) dirty.add(k);
+    }
+
     // 1. undo our values on elements whose classes/styles changed (writes)
     if (dirty.size) {
       const undone = new Set(dirty);
       for (const el of dirty) { restore(el); pending.add(el); }
       dirty.clear();
       passForeign(undone);
+      surfaceMemo = new Map(); // colours behind text changed
     }
 
     // 2. read phase – no writes in between, so the browser recalculates styles
@@ -395,6 +528,11 @@
     // 3. write phase
     const written = new Set();
     for (const [el, p] of plans) { written.add(el); for (const [prop, val] of p) setProp(el, prop, val); }
+    for (const [el, c] of textChange) {
+      const rec = records.get(el);
+      liftedText.set(el, { from: c.from, to: rec && rec.get('color') ? rec.get('color').mine : c.to });
+    }
+    textChange = new Map();
     passForeign(written);
 
     for (const sr of shadows) { watchRoot(sr); enqueueTree(sr); }
@@ -458,6 +596,8 @@
     tracked.clear();
     records = new WeakMap();
     churn = new WeakMap();
+    liftedText = new WeakMap();
+    textChange = new Map();
     pending.clear();
     dirty.clear();
   }
@@ -557,8 +697,10 @@
   const watchdog = setInterval(() => { if (isOrphaned()) shutdown(); }, 1500);
 
   try {
-    chrome.runtime.onMessage.addListener((msg) => {
-      if (msg && msg.type === 'setVolume') { volume = msg.value; applyVolume(); }
+    chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+      if (!msg || dead) return;
+      if (msg.type === 'ping') sendResponse({ ok: true });
+      else if (msg.type === 'setVolume') { volume = msg.value; applyVolume(); }
     });
     chrome.runtime.sendMessage({ type: 'getVolume' }, (res) => {
       if (chrome.runtime.lastError) return;

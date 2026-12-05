@@ -91,6 +91,7 @@ chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
     $('restricted').hidden = false;
   }
   render();
+  if (tab && tab.id != null && host) ensureRunning(tab.id);
   if (tab && tab.id != null) {
     tabId = tab.id;
     chrome.storage.session.get('vol_' + tabId).then((r) => {
@@ -100,3 +101,25 @@ chrome.tabs.query({ active: true, currentWindow: true }, ([tab]) => {
   }
   renderVolume();
 });
+
+// If Lumos isn't running on this tab (opened before an update, or the page
+// was restored from a cache), start it now instead of silently doing nothing.
+async function ensureRunning(id) {
+  try {
+    const r = await chrome.tabs.sendMessage(id, { type: 'ping' }, { frameId: 0 });
+    if (r && r.ok) return;
+  } catch (e) { /* no copy of Lumos on this page */ }
+  try {
+    await chrome.scripting.executeScript({ target: { tabId: id, allFrames: true }, files: ['content.js'] });
+    showNote('Lumos wasn’t running on this page. It’s running now.', false);
+  } catch (e) {
+    showNote('Your browser isn’t letting Lumos run on this site. Open the extensions page → Lumos → Details → Site access, and choose “On all sites”.', true);
+  }
+}
+
+function showNote(text, isWarning) {
+  const el = $('note');
+  el.textContent = text;
+  el.classList.toggle('warn', isWarning);
+  el.hidden = false;
+}

@@ -64,7 +64,15 @@ output { font-variant-numeric: tabular-nums; color: var(--accent); font-weight: 
 
 .hint { margin: 6px 0 2px; color: var(--muted); font-size: 11.5px; }
 
-.warn {
+.note {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #16342a;
+  color: #a8f0cf;
+  font-size: 12px;
+}
+.note.warn, .warn {
   margin: 0;
   padding: 8px 10px;
   border-radius: 8px;
